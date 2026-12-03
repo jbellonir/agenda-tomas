@@ -1952,7 +1952,7 @@ const uniq=l=>{const seen=new Set();return l.filter(s=>{if(!s.gid)return true;if
 function closeEd(){V.ED=null;V.EG=null;V.EGdel=null;V.armed=null}
 function syncShared(){
   const s=V.ED,G=V.EG||[s];if(!s||G.length<2)return;
-  G.forEach(m=>{if(m===s)return;['date','time','dur','est'].forEach(k=>{m[k]=s[k]});m.exs=clone(s.exs||[]);m.txt=s.txt;m.ty=clone(s.ty||[])});
+  G.forEach(m=>{if(m===s)return;['date','time','dur','est'].forEach(k=>{m[k]=s[k]});m.txt=s.txt;m.ty=clone(s.ty||[])});
 }
 function addPart(pid){
   const s=V.ED;if(!s||!pid)return;
@@ -1981,7 +1981,7 @@ function edPartHTML(){
   const s=V.ED,G=V.EG&&V.EG.length?V.EG:[s],free=S.patients.filter(q=>!G.some(m=>m.pid===q.id)),others=G.filter(m=>m.id!==s.id).map(m=>m.pid);
   const tabs=G.map(m=>{const on=m.id===s.id,nm=esc(fnm(pat(m.pid))),c=CH.find(x=>x.sid===m.id);
     return `<span style="display:inline-flex;gap:4px;align-items:center"><button class="btn ${on?'':'sec'}" role="tab" aria-selected="${on}" data-act="edpart" data-id="${m.id}">${nm}${m.ph?' ✓':''}${c?' · banda '+c.id:''}</button>${G.length>1?`<button class="ic" data-act="edrm" data-id="${m.id}" aria-label="Quitar a ${nm} de la cita">×</button>`:''}</span>`}).join('');
-  return `<h4>Participantes</h4><p class="hint">${G.length>1?'Sesión grupal: fecha, hora, estado y ejercicios son comunes. El valor, el pago, la medición, el RPE y los síntomas son de cada persona.':'Puedes agregar más personas para hacer una sesión grupal.'}</p>
+  return `<h4>Participantes</h4><p class="hint">${G.length>1?'Sesión grupal: fecha, hora y estado son comunes. Los ejercicios y pesos, el valor, el pago, la medición, el RPE y los síntomas son de cada persona: toca su nombre para ver y editar los suyos.':'Puedes agregar más personas para hacer una sesión grupal. Cada persona que agregues parte con una copia de esta rutina.'}</p>
   <div class="bar" role="tablist" aria-label="Participantes de la cita" style="margin-bottom:8px">${tabs}</div>
   ${free.length?`<div class="bar" style="margin-bottom:8px"><select data-addpart aria-label="Agregar participante a la cita"><option value="">+ Agregar participante…</option>${free.map(q=>`<option value="${q.id}">${esc(q.name)}</option>`).join('')}</select></div>`:''}
   <div class="ef"><label>Paciente<select data-k="pid">${S.patients.filter(q=>q.id===s.pid||!others.includes(q.id)).map(q=>`<option value="${q.id}" ${q.id===s.pid?'selected':''}>${esc(q.name)}</option>`).join('')}</select></label>
@@ -2022,12 +2022,14 @@ function drawModal(){
   <div id="edinfo">${edInfo(s)}</div>
   ${edPartHTML()}
   <datalist id="dl">${names.map(n=>`<option value="${esc(n)}">`).join('')}</datalist>
+  ${G.length>1?`<h3 style="margin-top:14px">Rutina de ${esc(fnm(pat(s.pid)))}</h3><p class="hint">Estos ejercicios y pesos son solo de ${esc(fnm(pat(s.pid)))}. Para ver la rutina de otra persona, toca su nombre en Participantes.</p>`:''}
   ${CATS.map(sec).join('')}
+  ${G.length>1?`<button class="btn sec" data-act="copyexall" style="margin-top:8px">${V.armed==='cx'+s.id?'Confirmar: reemplazar la rutina de los demás':'Copiar esta rutina a los demás participantes'}</button>`:''}
   <h4>Frecuencia cardíaca con banda</h4><div id="hrbox">${hrHTML()}</div>
   ${edPhyHTML(s)}
   ${(s.txt||'').trim()?`<details style="margin-top:14px"><summary class="hint" style="cursor:pointer">Notas escritas antes (texto libre)</summary><pre style="white-space:pre-wrap;font:inherit;color:var(--mut);margin:6px 0">${esc(s.txt)}</pre><button class="lnk" data-act="clrtxt">Quitar estas notas</button></details>`:''}
   ${V.edMsg?`<p class="hint">${esc(V.edMsg)}</p>`:''}
-  <div class="acts"><button class="btn" data-act="savees">Guardar</button><button class="btn sec" data-act="copylast">Copiar ejercicios de la última sesión</button>${s.isNew?'':`<button class="btn dg" data-act="delses">${V.armed==='s'+s.id?'Confirmar: eliminar'+(G.length>1?' la cita de '+G.length+' personas':''):(G.length>1?'Eliminar cita completa':'Eliminar')}</button>`}<button class="btn sec" data-act="closeed">Cancelar</button></div></div></div>`;
+  <div class="acts"><button class="btn" data-act="savees">Guardar</button><button class="btn sec" data-act="copylast">Copiar ejercicios de la última sesión${G.length>1?' de '+esc(fnm(pat(s.pid))):''}</button>${s.isNew?'':`<button class="btn dg" data-act="delses">${V.armed==='s'+s.id?'Confirmar: eliminar'+(G.length>1?' la cita de '+G.length+' personas':''):(G.length>1?'Eliminar cita completa':'Eliminar')}</button>`}<button class="btn sec" data-act="closeed">Cancelar</button></div></div></div>`;
   V.edMsg='';const n=box.querySelector('.sheet');if(n)n.scrollTop=sc;
   if(V.focus!=null){const f=box.querySelector(`[data-e="${V.focus}"][data-f="n"]`);if(f)f.focus();V.focus=null}
 }
@@ -2103,6 +2105,10 @@ document.addEventListener('click',e=>{
   else if(a==='edrm')removePart(d.id);
   else if(a==='copylast'){const s=V.ED,pv=S.sessions.filter(x=>x.pid===s.pid&&x.id!==s.id&&(x.exs||[]).some(hasEx)&&x.date<=s.date).sort((x,y)=>y.date.localeCompare(x.date))[0];
     if(pv){s.exs=clone(pv.exs);V.edMsg='Copiados los ejercicios de la sesión del '+pd(pv.date).toLocaleDateString('es-CL')+'.'}else V.edMsg='Este paciente no tiene sesiones anteriores con ejercicios.';drawModal()}
+  else if(a==='copyexall'){const s=V.ED,G=V.EG||[];if(G.length<2)return;
+    if(V.armed!=='cx'+s.id){V.armed='cx'+s.id;V.edMsg='Esto reemplaza los ejercicios de los demás participantes por los de '+fnm(pat(s.pid))+'. Si alguien ya tenía peso en un ejercicio con el mismo nombre, se mantiene su peso. Toca el botón otra vez para confirmar.';drawModal();return}
+    V.armed=null;let n=0;G.forEach(m=>{if(m===s)return;const old=m.exs||[];m.exs=clone(s.exs||[]).map(e=>{const o=old.find(x=>x.c===e.c&&exKey(x.n)===exKey(e.n)&&String(x.p??'').trim()!=='');if(o)e.p=o.p;return e});n++});
+    V.edMsg='Rutina copiada a '+plu(n,'participante','participantes')+'. Revisa los pesos de cada uno tocando su nombre.';drawModal()}
   else if(a==='savees'){const s=V.ED;if(!s.date||!s.pid)return;syncShared();const G=V.EG&&V.EG.length?V.EG:[s];
     (V.EGdel||[]).forEach(id=>{S.sessions=S.sessions.filter(x=>x.id!==id);rawDel(id);saveSes(id)});
     G.forEach(m=>commitSession(m));

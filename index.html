@@ -494,15 +494,31 @@ function kcalDev(eeT,ee,a,e){
   if(kj<=0)return {ok:false,why:'La banda informa gasto en 0 o fijo: no se usa.'};
   return {ok:true,kcal:Math.round(kj/4.184),kj:Math.round(kj),method:'Informado por el dispositivo (contador de energía de la banda, kJ)'};
 }
+/* HRV: los latidos fuera de patrón (ectópicos o ruido) se reemplazan por interpolación lineal entre los vecinos válidos.
+   Hasta 20 % corregido se calcula; más de 10 % se marca como ritmo irregular. */
+const HRV_MAXC=20,HRV_IRR=10;
 function hrvAnalyze(rrT,rr,a,e){
-  const R=[];for(let i=0;i<rr.length;i++)if(rrT[i]>=a&&rrT[i]<=e)R.push(rr[i]);
-  if(R.length<20)return {ok:false,why:R.length?'Muy pocos intervalos RR.':'La banda no transmite intervalos RR.'};
-  const keep=R.map((v,i)=>{if(v<300||v>2000)return false;const nb=[];for(let j=Math.max(0,i-2);j<=Math.min(R.length-1,i+2);j++)if(j!==i)nb.push(R[j]);const m=median(nb);return Math.abs(v-m)<=0.2*m});
-  const K=R.filter((v,i)=>keep[i]),pct=K.length/R.length*100;
-  if(K.length<60||pct<90)return {ok:false,why:'Intervalos RR insuficientes o con demasiados artefactos ('+K.length+' válidos, '+rnd(pct)+' %).',n:K.length,validPct:rnd(pct)};
-  const d=[];for(let i=1;i<R.length;i++)if(keep[i]&&keep[i-1])d.push(R[i]-R[i-1]);
-  const mr=mean(K),rmssd=Math.sqrt(mean(d.map(x=>x*x))),sdnn=Math.sqrt(mean(K.map(x=>(x-mr)*(x-mr))));
-  return {ok:true,n:K.length,validPct:rnd(pct),meanRR:rnd(mr),rmssd:rnd(rmssd,1),sdnn:rnd(sdnn,1),lnRmssd:rnd(Math.log(rmssd),2)};
+  const win=rnd((e-a)/1000),R=[];for(let i=0;i<rr.length;i++)if(rrT[i]>=a&&rrT[i]<=e)R.push(rr[i]);
+  if(R.length<20)return {ok:false,win,n:R.length,why:R.length?'Muy pocos intervalos RR ('+R.length+'): alarga el reposo o revisa que la banda no se haya desconectado.':'La banda no transmite intervalos RR.'};
+  const bad=R.map((v,i)=>{if(v<300||v>2000)return true;const nb=[];for(let j=Math.max(0,i-5);j<=Math.min(R.length-1,i+5);j++)if(j!==i&&R[j]>=300&&R[j]<=2000)nb.push(R[j]);const m=median(nb);return m==null||Math.abs(v-m)>0.2*m});
+  const nc=bad.filter(Boolean).length,cp=rnd(nc/R.length*100,1);
+  if(R.length<60)return {ok:false,win,n:R.length,corr:nc,corrPct:cp,why:'Muy pocos intervalos RR ('+R.length+'; se necesitan al menos 60). Alarga el reposo: con 3 a 5 minutos alcanza.'};
+  if(cp>HRV_MAXC)return {ok:false,win,n:R.length,corr:nc,corrPct:cp,irregular:true,why:'Ritmo irregular o lectura con mucho ruido: '+cp+' % de los latidos fuera de patrón (se corrige hasta '+HRV_MAXC+' %).'};
+  const C=R.slice();
+  for(let i=0;i<C.length;i++)if(bad[i]){let p=i-1,q=i+1;while(p>=0&&bad[p])p--;while(q<C.length&&bad[q])q++;
+    C[i]=p>=0&&q<C.length?R[p]+(R[q]-R[p])*(i-p)/(q-p):p>=0?R[p]:R[q]}
+  const d=[];for(let i=1;i<C.length;i++)d.push(C[i]-C[i-1]);
+  const mr=mean(C),rmssd=Math.sqrt(mean(d.map(x=>x*x))),sdnn=Math.sqrt(mean(C.map(x=>(x-mr)*(x-mr))));
+  return {ok:true,win,n:R.length,corr:nc,corrPct:cp,validPct:rnd(100-cp,1),q:cp<=5?'buena':cp<=HRV_IRR?'aceptable':'baja',irregular:cp>HRV_IRR,meanRR:rnd(mr),rmssd:rnd(rmssd,1),sdnn:rnd(sdnn,1),lnRmssd:rnd(Math.log(rmssd),2)};
+}
+/* Duración analizada del reposo (s) y clave en minutos para comparar solo sesiones equivalentes */
+function hrvWin(s){const h=s.ph&&s.ph.hrv;if(!h)return null;if(h.win!=null)return h.win;const r=s.ph.rest;return r?(r.dur>=120?r.dur-60:r.dur):null}
+function hrvKey(s){const w=hrvWin(s);return w?Math.max(1,Math.round(w/60)):null}
+function hrvRef(p){const L=phSes(p).filter(s=>s.ph.hrv&&s.ph.hrv.ok);return L.length?hrvKey(L[L.length-1]):null}
+function hrvIrr(s){
+  const h=s.ph&&s.ph.hrv;if(!h||!h.irregular)return '';const p=pat(s.pid);
+  const L=p?phSes(p).filter(x=>x.ph.hrv&&x.date<=s.date).slice(-4):[],k=L.filter(x=>x.ph.hrv.irregular).length;
+  return `<p class="hint" style="color:var(--high);margin:0 0 6px"><b>Ritmo irregular en reposo</b> (${h.corrPct} % de los latidos fuera de patrón)${k>1?`, en ${k} de las últimas ${L.length} sesiones medidas`:''}. Puede deberse a latidos ectópicos o a ruido del sensor. Si se repite con la banda bien puesta y el paciente quieto, o si hay palpitaciones, mareo, falta de aire o dolor de pecho, conviene derivar a evaluación médica (ECG u Holter). La banda no diagnostica.</p>`;
 }
 function segAnalyze(t,b,segs,zs){
   const out=[];
@@ -625,7 +641,7 @@ const fmtT=s=>{s=Math.round(s);return Math.floor(s/60)+':'+pad(s%60)};
 const kcalBest=ph=>{const k=ph&&ph.kcal;if(!k)return null;if(k.dev&&k.dev.ok)return {v:k.dev.kcal,kind:'dispositivo'};if(k.est&&k.est.ok)return {v:k.est.kcal,kind:'estimada'};return null};
 
 /* ===== Medición en vivo con la banda (Bluetooth, servicio estándar de frecuencia cardíaca) ===== */
-const HR={ph:'idle',run:false,sid:'',gs:null,t0:0,mk:{segs:[]},pt:0,msg:'',wl:null,recMode:'pasiva',restSec:180,recSec:120,restPos:'sentado',seg:null,ex:'',sets:{},lastUi:0,lastDraft:0,conf:false};
+const HR={ph:'idle',run:false,sid:'',gs:null,t0:0,mk:{segs:[]},pt:0,msg:'',wl:null,recMode:'pasiva',restSec:300,recSec:120,restPos:'sentado',seg:null,ex:'',sets:{},lastUi:0,lastDraft:0,conf:false};
 /* Hasta 2 bandas a la vez (canales A y B). Cada canal tiene su dispositivo, su lectura en vivo, sus lecturas originales y el participante (sid = id de su registro de sesión) que la usa. */
 const CH=['A','B'].map(id=>({id,dev:null,devName:'',ok:false,bpm:0,spark:[],sid:'',raw:null,ctx:null,tries:0}));
 function hrParse(dv){
@@ -672,7 +688,16 @@ function hrLive(){
     const z=hrZoneOf(c,c.bpm);l.style.color=z?ZCOL[z.c]:'';
     const s=$('#hrsub-'+c.id);if(s)s.textContent=hrSubText(c);
     const k=$('#hrspark-'+c.id);if(k)k.innerHTML=sparkSVG(c);
+    const q=$('#hrrr-'+c.id);if(q)q.innerHTML=hrRRText(c);
   });
+}
+/* Contador en vivo de intervalos RR durante el reposo */
+function hrRRText(c){
+  const m=HR.mk&&HR.mk.rest;if(!HR.run||HR.ph!=='rest'||!m||!c.sid||!c.raw)return '';
+  const T=c.raw.rrT,el=hrOff()-m.a,skip=HR.restSec>=120?60000:0;let n=0,u=0;
+  for(let i=T.length-1;i>=0&&T[i]>=m.a;i--){n++;if(T[i]>=m.a+skip)u++}
+  if(el>=20000&&!n)return '<b style="color:var(--high)">La banda no está enviando intervalos RR: la HRV no se podrá calcular.</b> Ajusta la banda (firme, sobre piel seca) y revisa que no esté conectada a otra app.';
+  return 'Intervalos RR en el reposo: <b>'+n+'</b>'+(skip?(el<skip?' (el primer minuto no se usa para la HRV)':' · útiles para HRV: <b>'+u+'</b> de 60 mínimo'+(u>=60?' ✓':'')):'');
 }
 function hrExNames(){return V.ED?[...new Set((V.ED.exs||[]).map(e=>(e.n||'').trim()).filter(Boolean))]:[]}
 function hrChanHTML(c){
@@ -681,7 +706,7 @@ function hrChanHTML(c){
   return `<div class="meso-card"><div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><b>Banda ${c.id}</b>${st}</div>
   <div class="hint" style="margin:2px 0 6px">${c.ok?esc(c.devName):'Conecta una banda y elige de quién es.'}</div>
   <label>Participante con esta banda<select data-hrch="${c.id}" ${lock?'disabled':''} aria-label="Participante que usa la banda ${c.id}"><option value="">Sin asignar</option>${mem.map(m=>`<option value="${m.id}" ${m.id===c.sid?'selected':''} ${used.includes(m.id)?'disabled':''}>${esc((pat(m.pid)&&pat(m.pid).name)||'?')}</option>`).join('')}</select></label>
-  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:8px"><div><b id="hrlive-${c.id}" style="font:700 30px/1 'Bricolage Grotesque',Figtree,sans-serif">${c.bpm?c.bpm+' lpm':'– lpm'}</b><div class="hint" id="hrsub-${c.id}" style="margin:2px 0 0;max-width:300px">${esc(hrSubText(c))}</div></div><div id="hrspark-${c.id}" style="flex:1;min-width:100px">${sparkSVG(c)}</div></div>
+  <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:8px"><div><b id="hrlive-${c.id}" style="font:700 30px/1 'Bricolage Grotesque',Figtree,sans-serif">${c.bpm?c.bpm+' lpm':'– lpm'}</b><div class="hint" id="hrsub-${c.id}" style="margin:2px 0 0;max-width:300px">${esc(hrSubText(c))}</div><div class="hint" id="hrrr-${c.id}" role="status" style="margin:2px 0 0;max-width:300px">${hrRRText(c)}</div></div><div id="hrspark-${c.id}" style="flex:1;min-width:100px">${sparkSVG(c)}</div></div>
   <div class="acts" style="margin-top:8px">${c.ok?`<button class="btn sec" data-act="hrdisc" data-ch="${c.id}" ${HR.run?'disabled':''}>Desconectar banda ${c.id}</button>`:`<button class="btn" data-act="hrconn" data-ch="${c.id}">${HR.run&&c.dev?'Reconectar banda '+c.id:'Conectar banda '+c.id}</button>`}</div></div>`;
 }
 function hrHTML(){
@@ -689,7 +714,7 @@ function hrHTML(){
   const two=hrMems().length>1||CH[1].ok||!!CH[1].raw,vis=CH.filter((c,i)=>i===0||two);
   const cards=`<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px">${vis.map(hrChanHTML).join('')}</div>`;
   const opts=`<div class="ef" style="margin:8px 0"><label>Reposo: posición<select data-hro="restPos">${['sentado','decúbito','de pie'].map(x=>`<option ${h.restPos===x?'selected':''}>${x}</option>`).join('')}</select></label>
-    <label>Reposo: duración<select data-hro="restSec">${O('restSec',120,'2 min')}${O('restSec',180,'3 min')}${O('restSec',300,'5 min')}</select></label>
+    <label>Reposo: duración<select data-hro="restSec">${O('restSec',120,'2 min')}${O('restSec',180,'3 min')}${O('restSec',300,'5 min (recomendado para HRV)')}</select></label>
     <label>Recuperación<select data-hro="recMode">${O('recMode','pasiva','Pasiva (quieto)')}${O('recMode','activa','Activa (caminando suave)')}</select></label>
     <label>Ventana de recuperación<select data-hro="recSec">${O('recSec',120,'2 min')}${O('recSec',180,'3 min')}</select></label></div>`;
   let b='';
@@ -934,7 +959,10 @@ function phSummaryHTML(s){
     if(!(k.dev&&k.dev.ok)&&!(k.est&&k.est.ok))r('Calorías','no calculables',esc((k.dev&&k.dev.why)||'')+' '+esc((k.est&&k.est.why)||''));
     else if(!(k.dev&&k.dev.ok))R.push(`<p class="hint" style="margin:0 0 6px">${esc(k.dev&&k.dev.why||'')}</p>`);
   }
-  if(ph.hrv)r('Variabilidad (HRV, en reposo)',ph.hrv.ok?`RMSSD ${ph.hrv.rmssd} ms · SDNN ${ph.hrv.sdnn} ms`:'no calculable',ph.hrv.ok?`${ph.hrv.n} intervalos RR válidos (${ph.hrv.validPct} %)`:esc(ph.hrv.why||''));
+  if(ph.hrv){const h=ph.hrv,hw=hrvWin(s);
+    r('Variabilidad (HRV, en reposo)',h.ok?`RMSSD ${h.rmssd} ms · SDNN ${h.sdnn} ms`:'no calculable',
+      (h.ok?(h.corr!=null?`${h.n} intervalos RR, ${h.corr} corregidos por interpolación (${h.corrPct} %) · calidad ${esc(h.q)}`:`${h.n} intervalos RR válidos (${h.validPct} %)`):esc(h.why||''))+(hw?` · ${fmtT(hw)} de reposo analizados`:''));
+    const ir=hrvIrr(s);if(ir)R.push(ir)}
   const u=sRpe(s);if(u)r('Carga interna (RPE × min)',u.ua+' UA',`RPE ${s.rpe} × ${u.min} min${u.real?' de esfuerzo medido':' de duración agendada'}`);
   if(s.kcalMed)r('Calorías '+kb('medida'),num(s.kcalMed)+' kcal','Medición directa (calorimetría u otra), anotada a mano');
   return `<div>${R.join('')}</div>`;
@@ -1026,7 +1054,7 @@ function monthAgg(p,y,m){
     dur:A(W.map(s=>s.ph.work.dur/60)),eff:A(W.map(s=>s.ph.work.eff/60)),q:A(W.map(s=>s.ph.work.q.pct)),d1:A(R.map(s=>s.ph.rec.d1)),d2:A(R.map(s=>s.ph.rec.d2)),nrec:R.length,
     ua:ua.length?ua.reduce((a,b)=>a+b.ua,0):null,nua:ua.length,kd:kd.length?kd.reduce((a,b)=>a+b,0):null,nkd:kd.length,ke:ke.length?ke.reduce((a,b)=>a+b,0):null,nke:ke.length,km:km.length?km.reduce((a,b)=>a+b,0):null,
     zsec,ztot:tot,zpct:zsec&&tot?zsec.map(x=>rnd(x/tot*100,1)):null,zn:nz,zskip:W.filter(s=>s.ph.zones).length-Z.length,zinfo:Z.length?Z[0].ph.zones:null,
-    hrv:A(L.map(s=>s.ph.hrv&&s.ph.hrv.ok?s.ph.hrv.rmssd:null))};
+    hrv:(k=>A(L.map(s=>s.ph.hrv&&s.ph.hrv.ok&&hrvKey(s)===k?s.ph.hrv.rmssd:null)))(hrvRef(p)),hrvMin:hrvRef(p)};
 }
 const FIS_FRM=(kind,fields,btn)=>`<div class="frm" data-frm="${kind}"><div class="pf" style="margin-bottom:6px">${fields.join('')}</div><button class="btn sec" data-act="phadd" data-kind="${kind}">${btn}</button></div>`;
 const FF=(k,l,type,ph,val,ex)=>`<label>${l}<input data-ff="${k}" ${type==='date'?'type="date"':'inputmode="'+(type==='n'?'decimal':'text')+'"'} placeholder="${ph||''}" value="${esc(val==null?'':val)}" ${ex||''}></label>`;
@@ -1093,7 +1121,9 @@ function viewFis(){
   if(recS.length){const cmp=[];['pasiva','activa'].forEach(md=>{const L=recS.filter(s=>s.ph.rec.mode===md&&s.ph.rec.hr0!=null);if(L.length>=2){const b=L[L.length-1],a=L[L.length-2];if(Math.abs(a.ph.rec.hr0-b.ph.rec.hr0)<=10)cmp.push(`Recuperación ${md}: el descenso a 1 min pasó de ${a.ph.rec.d1} a ${b.ph.rec.d1} lpm entre el ${esc(sd(pd(a.date)))} y el ${esc(sd(pd(b.date)))} (FC final similar: ${a.ph.rec.hr0} y ${b.ph.rec.hr0} lpm).`);else cmp.push(`Recuperación ${md}: las dos últimas sesiones terminaron con FC muy distinta (${a.ph.rec.hr0} y ${b.ph.rec.hr0} lpm); no son comparables.`)}});ev+=`<h4>Sesiones comparables</h4>${cmp.length?cmp.map(x=>`<p>${x}</p>`).join(''):'<p class="hint">Hacen falta al menos dos sesiones con el mismo tipo de recuperación.</p>'}<p class="hint">Solo se comparan sesiones con el mismo tipo de recuperación (activa o pasiva) y FC final parecida (diferencia de hasta 10 lpm).</p>`}
   const uaS=ses.filter(s=>sRpe(s));
   ev+=chart('Carga interna por sesión (RPE × minutos)',trendSVG(uaS.map(s=>sd(pd(s.date))),[{n:'Carga interna',c:APPK.s[0],v:uaS.map(s=>sRpe(s).ua)}],{unit:'UA',title:'Carga interna',min:0}),'');
-  ev+=chart('Variabilidad de FC en reposo (RMSSD)',trendSVG(lab,[{n:'RMSSD',c:APPK.s[0],v:ses.map(s=>s.ph.hrv&&s.ph.hrv.ok?s.ph.hrv.rmssd:null)}],{unit:'ms',title:'RMSSD'}),'Solo aparece si la banda entregó intervalos RR válidos en reposo.');
+  {const hk=hrvRef(p),HS=ses.filter(s=>s.ph.hrv&&s.ph.hrv.ok&&hrvKey(s)===hk),oth=ses.filter(s=>s.ph.hrv&&s.ph.hrv.ok).length-HS.length,ir=ses.filter(s=>s.ph.hrv).slice(-4),ni=ir.filter(s=>s.ph.hrv.irregular).length;
+    ev+=chart('Variabilidad de FC en reposo (RMSSD)'+(hk?', reposos con '+hk+' min analizados':''),trendSVG(HS.map(s=>sd(pd(s.date))),[{n:'RMSSD',c:APPK.s[0],v:HS.map(s=>s.ph.hrv.rmssd)}],{unit:'ms',title:'RMSSD'}),'Solo se comparan sesiones con la misma duración de reposo analizada que la última medición.'+(oth>0?' '+plu(oth,'sesión con otra duración no se muestra','sesiones con otra duración no se muestran')+'.':'')+' Para comparar bien, usa siempre la misma duración de reposo, idealmente 5 minutos.');
+    if(ni)ev+=`<p class="hint" style="color:var(--high)"><b>Ritmo irregular en reposo en ${ni} de las últimas ${ir.length} sesiones medidas.</b> ${ni>1?'Como se repite, conviene comentarlo con el médico del paciente (puede pedir un ECG u Holter), sobre todo si la banda estaba bien puesta.':'Si se repite, conviene comentarlo con el médico del paciente.'} La banda no diagnostica: solo levanta la sospecha.</p>`}
   const mrows=[];for(let i=0;i<6;i++){const [yy,mm]=mAgo(V.mon.getFullYear(),V.mon.getMonth(),i);const a=monthAgg(p,yy,mm);if(a.n)mrows.push(`<tr><td>${MES[mm]} ${yy}</td><td>${a.n}</td><td>${a.rest??'–'}</td><td>${a.avg??'–'}</td><td>${a.pMax??'–'}</td><td>${a.max??'–'}</td><td>${a.d1??'–'}</td><td>${a.ua??'–'}</td></tr>`)}
   ev+=`<h4>Evolución mensual</h4>${mrows.length?`<div class="scroll"><table><tr><th>Mes</th><th>Sesiones</th><th>FC reposo</th><th>FC media</th><th>% FCmáx</th><th>FC máx</th><th>Descenso 1 min</th><th>Carga (UA)</th></tr>${mrows.join('')}</table></div>`:'<p class="hint">Todavía no hay sesiones medidas.</p>'}`;
   h+=`<section class="card"><h2>Evolución</h2>${ses.length?ev:'<p class="hint">Aún no hay sesiones con medición. Mide una sesión desde el Calendario (abre la sesión y conecta la banda).</p>'}</section>`;
@@ -1112,7 +1142,7 @@ function viewFis(){
   <p><b>Porcentajes:</b> % de FCmáx = FC ÷ FCmáx. % de reserva = (FC − FCreposo) ÷ (FCmáx − FCreposo) (método de Karvonen).</p>
   <p><b>Recuperación:</b> FC al terminar = promedio de los últimos 10 s del esfuerzo; FC a 1 y 2 min = promedio de 5 s alrededor de ese momento. El descenso es la diferencia con la FC al terminar. Se registra si la recuperación fue activa o pasiva, porque no son comparables entre sí.</p>
   <p><b>Calorías:</b> si la banda transmite su contador de energía, se usa y se rotula "dispositivo". Si no, se estima solo con FC, peso, edad y sexo (Keytel y cols., 2005) y se rotula "estimada": está pensada para ejercicio continuo submáximo y es poco fiable en trabajo de fuerza con pausas.</p>
-  <p><b>HRV:</b> solo se calcula con intervalos RR transmitidos por la banda, con al menos 60 intervalos válidos y 90 % de validez en el reposo. Los sensores ópticos de brazo pueden no entregar RR.</p>
+  <p><b>HRV:</b> se calcula con los intervalos RR que transmite la banda durante el reposo (sin el primer minuto si dura 2 min o más), con al menos 60 intervalos. Los intervalos fuera de rango (300 a 2000 ms) o que se alejan más de 20 % de la mediana de sus vecinos (latidos ectópicos o ruido del sensor) se reemplazan por interpolación lineal entre los vecinos válidos, y se informa cuántos se corrigieron. Calidad: buena hasta 5 % corregido, aceptable hasta 10 %, baja sobre 10 %. Sobre 10 % se marca ritmo irregular; sobre 20 % no se calcula. Solo se comparan sesiones con la misma duración de reposo analizada; se recomiendan 5 minutos. Los sensores ópticos de brazo son más sensibles al movimiento que una banda de pecho. Con fibrilación auricular la HRV no tiene interpretación válida.</p>
   <p><b>Carga interna:</b> RPE (escala 0 a 10) × minutos, método de la sesión de Foster.</p>
   <p><b>Marco conceptual:</b> estos indicadores siguen los conceptos habituales de la fisiología del entrenamiento aeróbico (FC como indicador de intensidad, reserva de FC, zonas de intensidad, umbrales, recuperación y VO₂máx). Las fórmulas son las publicadas por sus autores, citadas arriba; no sustituyen una evaluación médica ni una prueba de esfuerzo.</p></div></details>`;
   return h;

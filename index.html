@@ -1302,6 +1302,20 @@ function pacGaugeSVG(r,K){
   <circle cx="${x.toFixed(1)}" cy="29" r="11" style="fill:${K.ink}"/><circle cx="${x.toFixed(1)}" cy="29" r="5" style="fill:#fff"/>
   <text x="0" y="62" font-size="14" style="fill:${K.mut}">Más simpático</text><text x="${W/2}" y="62" text-anchor="middle" font-size="14" style="fill:${K.mut}">Estable</text><text x="${W}" y="62" text-anchor="end" font-size="14" style="fill:${K.mut}">Más parasimpático</text></svg>`;
 }
+/* RMSSD de cada sesión del mes (misma duración de reposo que la referencia, para que sean comparables) */
+function pacHrvSes(R){
+  const a=R.ph;if(!a||!a.n)return [];const k=hrvRef(R.p);
+  return a.L.filter(s=>s.ph.hrv&&s.ph.hrv.ok&&hrvKey(s)===k);
+}
+function pacHrvChart(R,K,h){
+  const L=pacHrvSes(R);if(L.length<2)return '';
+  const f=L[0].ph.hrv.rmssd,l=L[L.length-1].ph.hrv.rmssd,ser=[{n:'RMSSD',c:K.s[0],v:L.map(s=>s.ph.hrv.rmssd)}];
+  if(h.p!=null)ser.unshift({n:'Promedio del mes anterior',c:K.mut,d:'5 4',v:L.map(()=>h.p)});
+  const dif=rnd(l-f,1),tx=Math.abs(dif)<1?`se mantuvo parecida entre la primera (${f} ms) y la última sesión (${l} ms)`:`${dif>0?'subió':'bajó'} de ${f} ms en la primera sesión a ${l} ms en la última`;
+  return `<h4>Tu valor en cada sesión del mes</h4>${trendSVG(L.map(s=>sd(pd(s.date))),ser,{K,unit:'ms',title:'Variabilidad del pulso en reposo por sesión'})}
+  <div class="lgd"><span><u style="border-top:3px solid ${K.s[0]}"></u>Cada sesión</span>${h.p!=null?`<span><u style="border-top:3px dashed ${K.mut}"></u>Promedio del mes anterior</span>`:''}</div>
+  <p>Durante el mes tu variabilidad ${tx}. Un valor que tiende a subir suele indicar mejor recuperación; las subidas y bajadas de una sesión a otra son normales.</p>`;
+}
 function pacHrvBlk(R,K){
   const h=pacHrv(R);if(!h)return '';
   return `<h3>Tu recuperación</h3>
@@ -1309,6 +1323,7 @@ function pacHrvBlk(R,K){
   <div class="pr-hc"><div class="t">Variabilidad del pulso en reposo (RMSSD)</div><div class="v">${h.v} <small>ms${h.p!=null?' · mes anterior '+h.p+' ms':''}</small></div></div>
   ${h.ratio!=null?pacGaugeSVG(h.ratio,K):''}
   <p style="margin-top:8px"><b>${h.head}.</b> ${h.txt.join(' ')}</p>
+  ${pacHrvChart(R,K,h)}
   <p class="pr-foot">Es una guía, no un diagnóstico. Dormir poco, el café, el estrés o una medición apurada también lo cambian, por eso lo miramos en conjunto y siempre comparado contigo.</p>`;
 }
 /* ---- Resumen fisiológico reducido ---- */
@@ -1525,7 +1540,7 @@ function pacTxt(R){
   if(e.comp.length){L.push(`Qué trabajamos (de ${e.N} sesiones con ejercicios):`);e.comp.forEach(c=>L.push(`- ${c.l}: ${c.n} sesiones (${c.pc}%)`));L.push('')}
   if(a){
     const rows=[['FC de reposo','rest','lpm'],['FC mínima media','min','lpm'],['FC media','avg','lpm'],['% de la FC máxima','pMax','%'],['% de la reserva','pRes','%'],['FC máxima observada','max','lpm']].filter(r=>a[r[1]]!=null),q=R.phPrev&&R.phPrev.n?R.phPrev:null;
-    const h=pacHrv(R);if(h){L.push('Tu recuperación:',`- ${h.head}. ${h.txt.join(' ')}`,'- Es una guía, no un diagnóstico.','')}
+    const h=pacHrv(R);if(h){const hs=pacHrvSes(R);L.push('Tu recuperación:',`- ${h.head}. ${h.txt.join(' ')}`);if(hs.length>1)L.push('- Valor en cada sesión: '+hs.map(s=>sd(pd(s.date))+' '+s.ph.hrv.rmssd+' ms').join(', '));L.push('- Es una guía, no un diagnóstico.','')}
     {const zt=pacZonaSum(R);if(zt)L.push('Zonas de entrenamiento:','- '+strip(zt),'')}
     const d=pacRecData(R);if(d)L.push('Recuperación cardiovascular (cómo baja tu pulso después del esfuerzo):','- '+strip(d.txt.join(' ')),'')
   }

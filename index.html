@@ -514,7 +514,7 @@ function hrvAnalyze(rrT,rr,a,e){
 /* Duración analizada del reposo (s) y clave en minutos para comparar solo sesiones equivalentes */
 function hrvWin(s){const h=s.ph&&s.ph.hrv;if(!h)return null;if(h.win!=null)return h.win;const r=s.ph.rest;return r?(r.dur>=120?r.dur-60:r.dur):null}
 function hrvKey(s){const w=hrvWin(s);return w?Math.max(1,Math.round(w/60)):null}
-function hrvRef(p){const L=phSes(p).filter(s=>s.ph.hrv&&s.ph.hrv.ok);return L.length?hrvKey(L[L.length-1]):null}
+function hrvRef(p,to){const L=phSes(p).filter(s=>s.ph.hrv&&s.ph.hrv.ok&&(!to||s.date<=to));return L.length?hrvKey(L[L.length-1]):null}
 function hrvIrr(s){
   const h=s.ph&&s.ph.hrv;if(!h||!h.irregular)return '';const p=pat(s.pid);
   const L=p?phSes(p).filter(x=>x.ph.hrv&&x.date<=s.date).slice(-4):[],k=L.filter(x=>x.ph.hrv.irregular).length;
@@ -1040,7 +1040,7 @@ function vo2Now(p){
   j.val=j.why.length?null:vo2Calc('jackson',j.i);j.warn=age&&(age<18||age>70)?'La edad está fuera del rango de 18 a 70 años en que se desarrolló el modelo.':'';out.jackson=j;
   return out;
 }
-function monthAgg(p,y,m){
+function monthAgg(p,y,m,to){
   const L=phSes(p).filter(s=>{const d=pd(s.date);return d.getFullYear()===y&&d.getMonth()===m}),W=L.filter(s=>s.ph.work);
   const A=a=>{const v=a.filter(x=>x!=null&&!isNaN(x));return v.length?rnd(mean(v),1):null};
   const ua=L.map(s=>sRpe(s)).filter(Boolean),zs=phyCtx(p).zs,nz=zs&&zs.ok?zs.items.length:0;
@@ -1054,7 +1054,7 @@ function monthAgg(p,y,m){
     dur:A(W.map(s=>s.ph.work.dur/60)),eff:A(W.map(s=>s.ph.work.eff/60)),q:A(W.map(s=>s.ph.work.q.pct)),d1:A(R.map(s=>s.ph.rec.d1)),d2:A(R.map(s=>s.ph.rec.d2)),nrec:R.length,
     ua:ua.length?ua.reduce((a,b)=>a+b.ua,0):null,nua:ua.length,kd:kd.length?kd.reduce((a,b)=>a+b,0):null,nkd:kd.length,ke:ke.length?ke.reduce((a,b)=>a+b,0):null,nke:ke.length,km:km.length?km.reduce((a,b)=>a+b,0):null,
     zsec,ztot:tot,zpct:zsec&&tot?zsec.map(x=>rnd(x/tot*100,1)):null,zn:nz,zskip:W.filter(s=>s.ph.zones).length-Z.length,zinfo:Z.length?Z[0].ph.zones:null,
-    hrv:(k=>A(L.map(s=>s.ph.hrv&&s.ph.hrv.ok&&hrvKey(s)===k?s.ph.hrv.rmssd:null)))(hrvRef(p)),hrvMin:hrvRef(p)};
+    hrv:(k=>A(L.map(s=>s.ph.hrv&&s.ph.hrv.ok&&hrvKey(s)===k?s.ph.hrv.rmssd:null)))(hrvRef(p,to)),hrvMin:hrvRef(p,to)};
 }
 const FIS_FRM=(kind,fields,btn)=>`<div class="frm" data-frm="${kind}"><div class="pf" style="margin-bottom:6px">${fields.join('')}</div><button class="btn sec" data-act="phadd" data-kind="${kind}">${btn}</button></div>`;
 const FF=(k,l,type,ph,val,ex)=>`<label>${l}<input data-ff="${k}" ${type==='date'?'type="date"':'inputmode="'+(type==='n'?'decimal':'text')+'"'} placeholder="${ph||''}" value="${esc(val==null?'':val)}" ${ex||''}></label>`;
@@ -1302,19 +1302,25 @@ function pacGaugeSVG(r,K){
   <circle cx="${x.toFixed(1)}" cy="29" r="11" style="fill:${K.ink}"/><circle cx="${x.toFixed(1)}" cy="29" r="5" style="fill:#fff"/>
   <text x="0" y="62" font-size="14" style="fill:${K.mut}">Más simpático</text><text x="${W/2}" y="62" text-anchor="middle" font-size="14" style="fill:${K.mut}">Estable</text><text x="${W}" y="62" text-anchor="end" font-size="14" style="fill:${K.mut}">Más parasimpático</text></svg>`;
 }
-/* RMSSD de cada sesión del mes (misma duración de reposo que la referencia, para que sean comparables) */
+/* RMSSD de todas las sesiones del mes con valor. cmp = misma duración de reposo que la referencia: solo esas entran en el promedio y la tendencia */
 function pacHrvSes(R){
-  const a=R.ph;if(!a||!a.n)return [];const k=hrvRef(R.p);
-  return a.L.filter(s=>s.ph.hrv&&s.ph.hrv.ok&&hrvKey(s)===k);
+  const a=R.ph;if(!a||!a.n)return [];
+  return a.L.filter(s=>s.ph.hrv&&s.ph.hrv.ok).map(s=>({s,v:s.ph.hrv.rmssd,k:hrvKey(s),cmp:hrvKey(s)===a.hrvMin}));
+}
+function pacHrvNote(R){
+  const L=pacHrvSes(R),o=L.filter(x=>!x.cmp),bad=R.ph.L.filter(s=>s.ph.hrv&&!s.ph.hrv.ok),t=[],f=s=>sd(pd(s.date));
+  if(o.length)t.push(`El gráfico muestra todas las mediciones del mes. El promedio usa solo las de ${R.ph.hrvMin} min de reposo analizado, para compararlo con el mes anterior.`);
+  if(bad.length)t.push(`${plu(bad.length,'medición','mediciones')} sin valor porque la señal no alcanzó para calcularlo (${bad.map(f).join(', ')}).`);
+  return t;
 }
 function pacHrvChart(R,K,h){
-  const L=pacHrvSes(R);if(L.length<2)return '';
-  const f=L[0].ph.hrv.rmssd,l=L[L.length-1].ph.hrv.rmssd,ser=[{n:'RMSSD',c:K.s[0],v:L.map(s=>s.ph.hrv.rmssd)}];
+  const L=pacHrvSes(R),nt=pacHrvNote(R).map(x=>`<p class="sub">${x}</p>`).join('');if(L.length<2)return nt;
+  const ser=[{n:'RMSSD',c:K.s[0],v:L.map(x=>x.v)}];
   if(h.p!=null)ser.unshift({n:'Promedio del mes anterior',c:K.mut,d:'5 4',v:L.map(()=>h.p)});
-  const dif=rnd(l-f,1),tx=Math.abs(dif)<1?`se mantuvo parecida entre la primera (${f} ms) y la última sesión (${l} ms)`:`${dif>0?'subió':'bajó'} de ${f} ms en la primera sesión a ${l} ms en la última`;
-  return `<h4>Tu valor en cada sesión del mes</h4>${trendSVG(L.map(s=>sd(pd(s.date))),ser,{K,unit:'ms',title:'Variabilidad del pulso en reposo por sesión'})}
+  const f=L[0].v,l=L[L.length-1].v,dif=rnd(l-f,1),tx=Math.abs(dif)<1?`se mantuvo parecida entre la primera (${f} ms) y la última sesión (${l} ms)`:`${dif>0?'subió':'bajó'} de ${f} ms en la primera sesión a ${l} ms en la última`;
+  return `<h4>Tu valor en cada sesión del mes</h4>${trendSVG(L.map(x=>sd(pd(x.s.date))),ser,{K,unit:'ms',title:'Variabilidad del pulso en reposo por sesión'})}
   <div class="lgd"><span><u style="border-top:3px solid ${K.s[0]}"></u>Cada sesión</span>${h.p!=null?`<span><u style="border-top:3px dashed ${K.mut}"></u>Promedio del mes anterior</span>`:''}</div>
-  <p>Durante el mes tu variabilidad ${tx}. Un valor que tiende a subir suele indicar mejor recuperación; las subidas y bajadas de una sesión a otra son normales.</p>`;
+  ${nt}<p>Durante el mes tu variabilidad ${tx}. Un valor que tiende a subir suele indicar mejor recuperación; las subidas y bajadas de una sesión a otra son normales.</p>`;
 }
 function pacHrvBlk(R,K){
   const h=pacHrv(R);if(!h)return '';
@@ -1345,14 +1351,17 @@ function pacRecData(R){
   if(!all.length)return null;
   const last=all[all.length-1],ear=all.slice(0,-1),A=v=>v.length?mean(v):null;
   const dl=last.ph.rec.d1,dp=A(ear.map(s=>s.ph.rec.d1)),tl=typeof last.ph.rec.t50==='number'?last.ph.rec.t50:null,tp=A(ear.map(s=>s.ph.rec.t50).filter(x=>typeof x==='number'));
-  let st='first',txt=[];
-  if(ear.length){const df=dl-dp,tf=tl!=null&&tp!=null?tl-tp:null;
-    if(df>=3||(tf!=null&&tf<=-5&&df>=-2)){st='better';txt.push(`Tu pulso bajó <b>${dl} latidos</b> en el primer minuto, más que en tus sesiones anteriores: una buena señal de que tu corazón se adapta al entrenamiento.`)}
-    else if(df<=-3){st='worse';txt.push(`Tu pulso bajó <b>${dl} latidos</b> en el primer minuto, menos que en tus sesiones anteriores. Lo revisamos juntos.`)}
-    else{st='same';txt.push(`Tu pulso bajó <b>${dl} latidos</b> en el primer minuto, parecido a tus sesiones anteriores: tu recuperación se mantiene estable.`)}
-  }
-  else txt.push(`Tu pulso bajó <b>${dl} latidos</b> en el primer minuto. Con las próximas sesiones podremos comparar cómo evolucionas.`);
-  return {all,last,ear,mode,dl,dp,tl,tp,st,txt};
+  const c=last.ph.rec,h0=A(ear.map(s=>s.ph.rec.hr0)),dif=h0!=null&&Math.abs(c.hr0-h0)>10,n=c.hr1!=null?Math.round(c.hr0)-Math.round(c.hr1):Math.round(dl),m=dp!=null?Math.round(dp):null;
+  const why='Después de un esfuerzo, el pulso vuelve poco a poco a la calma. <b>Mientras más rápido baja, mejor suele ser la adaptación de tu corazón al ejercicio.</b> Por eso medimos cuántos latidos baja en el primer minuto.';
+  let st='first',txt=[`<b>En tu caso</b>, en la última sesión (${sd(pd(last.date))}) `+(n>0?`tu pulso ${c.hr1!=null?`pasó de ${Math.round(c.hr0)} a ${Math.round(c.hr1)} latidos por minuto: `:''}bajó <b>${plu(n,'latido','latidos')}</b> en el primer minuto.`:'tu pulso casi no bajó en el primer minuto.')];
+  if(ear.length){const df=dl-dp,tf=tl!=null&&tp!=null?tl-tp:null,ant=ear.length>1?`En tus sesiones anteriores bajaba ${m} en promedio`:`En tu sesión anterior bajó ${m}`;
+    if(df>=3){st='better';txt.push(`${ant}, así que ahora se recupera más rápido`+(dif?'.':': es una buena señal de que tu corazón se está adaptando al entrenamiento.'))}
+    else if(df<=-3){st='worse';txt.push(`${ant}, así que esta vez se recuperó más lento. Una sola medición no significa que hayas perdido condición: también influyen el cansancio, dormir poco, el calor o un esfuerzo más intenso. Lo revisamos juntos.`)}
+    else if(tf!=null&&tf<=-5){st='better';txt.push(`${ant}, un valor parecido, pero ahora la bajada ocurre antes`+(dif?'.':': es una buena señal de adaptación al entrenamiento.'))}
+    else{st='same';txt.push(`${ant}, un valor parecido: tu recuperación se mantiene estable.`)}
+    if(dif)txt.push(`Esta vez terminaste el ejercicio con el pulso más ${c.hr0>h0?'alto':'bajo'} que antes, por lo que la comparación es solo orientativa.`)}
+  else txt.push('Este es tu punto de partida: con las próximas sesiones veremos si tu pulso empieza a bajar más rápido.');
+  return {all,last,ear,mode,dl,dp,tl,tp,st,why,txt};
 }
 function pacRecSVG(d,K){
   const W=420,H=240,X0=44,X1=W-24,T=40,B=H-44,f='font-family="Figtree,system-ui,sans-serif"';
@@ -1373,9 +1382,10 @@ function pacRecBlk(R,K){
   const d=pacRecData(R);if(!d)return '';
   const e=esc,tile=(b,t)=>`<div class="pr-k"><b>${b}</b><span>${t}</span></div>`;
   return `<h3>Recuperación cardiovascular</h3>
-  <p class="sub">${d.txt.join(' ')}</p>
+  <p class="sub">${d.why}</p>
   ${pacRecSVG(d,K)}
-  <div class="lgd"><span><u style="border-top:4px solid ${K.s[0]}"></u>Última sesión (${sd(pd(d.last.date))})</span>${d.ear.length?`<span><u style="border-top:3px dashed ${K.mut}"></u>${d.ear.length===1?'Sesión anterior':'Sesiones anteriores'}</span>`:''}</div>`;
+  <div class="lgd"><span><u style="border-top:4px solid ${K.s[0]}"></u>Última sesión (${sd(pd(d.last.date))})</span>${d.ear.length?`<span><u style="border-top:3px dashed ${K.mut}"></u>${d.ear.length===1?'Sesión anterior':'Sesiones anteriores'}</span>`:''}</div>
+  <p>${d.txt.join(' ')}</p>`;
 }
 /* ---- Zonas de entrenamiento (informe al paciente): resumen del mes y comparación con meses anteriores ---- */
 function pacZonaSum(R,sh){
@@ -1540,9 +1550,9 @@ function pacTxt(R){
   if(e.comp.length){L.push(`Qué trabajamos (de ${e.N} sesiones con ejercicios):`);e.comp.forEach(c=>L.push(`- ${c.l}: ${c.n} sesiones (${c.pc}%)`));L.push('')}
   if(a){
     const rows=[['FC de reposo','rest','lpm'],['FC mínima media','min','lpm'],['FC media','avg','lpm'],['% de la FC máxima','pMax','%'],['% de la reserva','pRes','%'],['FC máxima observada','max','lpm']].filter(r=>a[r[1]]!=null),q=R.phPrev&&R.phPrev.n?R.phPrev:null;
-    const h=pacHrv(R);if(h){const hs=pacHrvSes(R);L.push('Tu recuperación:',`- ${h.head}. ${h.txt.join(' ')}`);if(hs.length>1)L.push('- Valor en cada sesión: '+hs.map(s=>sd(pd(s.date))+' '+s.ph.hrv.rmssd+' ms').join(', '));L.push('- Es una guía, no un diagnóstico.','')}
+    const h=pacHrv(R);if(h){const hs=pacHrvSes(R);L.push('Tu recuperación:',`- ${h.head}. ${h.txt.join(' ')}`);if(hs.length>1)L.push('- Valor en cada sesión: '+hs.map(x=>sd(pd(x.s.date))+' '+x.v+' ms').join(', '));pacHrvNote(R).forEach(x=>L.push('- '+x));L.push('- Es una guía, no un diagnóstico.','')}
     {const zt=pacZonaSum(R);if(zt)L.push('Zonas de entrenamiento:','- '+strip(zt),'')}
-    const d=pacRecData(R);if(d)L.push('Recuperación cardiovascular (cómo baja tu pulso después del esfuerzo):','- '+strip(d.txt.join(' ')),'')
+    const d=pacRecData(R);if(d)L.push('Recuperación cardiovascular (cómo baja tu pulso después del esfuerzo):','- '+strip(d.why),'- '+strip(d.txt.join(' ')),'')
   }
   evTxt(R).forEach(x=>L.push(x));
   if(R.ss.length){L.push(['Fechas de las sesiones:'][0]);R.ss.forEach(s=>L.push(`- ${fdate(s.date)}, ${s.time} (${ESTN[s.est]})`));L.push('')}
@@ -1657,7 +1667,7 @@ function repData(p,y,m){
   const cur=exAgg(p,y,m),pv=exAgg(p,...mAgo(y,m,1)),inCat=(s,k)=>(s.exs||[]).some(e=>e.c===k&&hasEx(e));
   const real=ss.filter(s=>s.est==='conf');
   return {p,y,m,ss,done,weeks,real,pend:ss.filter(s=>s.est==='pend'),canc:ss.filter(s=>s.est==='canc'),
-    hist:[0,1,2].map(i=>mstat(p,...mAgo(y,m,i),VM,peak)),ph:monthAgg(p,y,m),phPrev:monthAgg(p,...mAgo(y,m,1)),fc:fcStat(p,y,m),fcPrev:fcStat(p,...mAgo(y,m,1)),
+    hist:[0,1,2].map(i=>mstat(p,...mAgo(y,m,i),VM,peak)),ph:monthAgg(p,y,m,iso(new Date(y,m+1,0))),phPrev:monthAgg(p,...mAgo(y,m,1),iso(new Date(y,m+1,0))),fc:fcStat(p,y,m),fcPrev:fcStat(p,...mAgo(y,m,1)),
     wex:done.filter(s=>(s.exs||[]).some(hasEx)).length,
     comp:CATS.filter(c=>c[0]!=='wu').map(([k,l])=>({k,l,n:done.filter(s=>inCat(s,k)).length})),
     exs:CATS.filter(c=>c[0]!=='wu').map(([k,l])=>({k,l,rows:Object.values(cur).filter(o=>o.c===k).sort((a,b)=>a.n.localeCompare(b.n,'es')).map(o=>({n:o.n,ses:o.ses.size,sr:Math.round(o.sr),pm:o.pm,prev:(pv[o.c+'|'+exKey(o.n)]||{}).pm||0}))})).filter(g=>g.rows.length),
